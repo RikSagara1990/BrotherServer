@@ -1,0 +1,26 @@
+# Dependencies
+server/node_modules/
+
+# Local Nakama config with secrets (GSFU, Google OAuth)
+config.yml
+
+# Nakama / Docker leftovers
+.cookie
+
+# Logs and OS
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editor
+.idea/
+.vscode/
+*.swp
+*~
+
+# Env files
+.env
+.env.*
+!.env.example

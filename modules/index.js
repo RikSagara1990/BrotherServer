@@ -1,0 +1,439 @@
+var MSG_TBLS_DATA = "TBLS_DATA";
+var TYPE_STRT = "TYPE_";
+var TYPE_END = "_ENDTYPE\n";
+function unpackAllTables(response) {
+  if (response.indexOf("PASS_ERROR") === 0) {
+    throw new Error("GSFU: bad password");
+  }
+  if (response.indexOf(MSG_TBLS_DATA) !== 0) {
+    throw new Error("GSFU: unexpected response: " + response.substring(0, 80));
+  }
+  var parsed = response.substring(MSG_TBLS_DATA.length);
+  if (parsed.charAt(0) === " " || parsed.charAt(0) === "\n") {
+    parsed = parsed.substring(1);
+  }
+  parsed = parsed.replace(/\r\n/g, "\n");
+  var tables = {};
+  var parts = parsed.split(TYPE_STRT);
+  for (var i = 0; i < parts.length; i++) {
+    if (!parts[i]) continue;
+    var idx = parts[i].indexOf(TYPE_END);
+    if (idx < 0) continue;
+    var sheetName = parts[i].substring(0, idx);
+    var jsonStr = parts[i].substring(idx + TYPE_END.length);
+    if (sheetName.charAt(0) === "~") continue;
+    tables[sheetName] = JSON.parse(jsonStr || "[]");
+  }
+  return tables;
+}
+function fetchAllTables(nk, _logger, ctx) {
+  var url = ctx.env["GSFU_URL"];
+  var ssid = ctx.env["GSFU_SSID"];
+  var pass = ctx.env["GSFU_PASS"];
+  if (!url || !ssid || !pass) {
+    throw new Error("GSFU env missing: GSFU_URL / GSFU_SSID / GSFU_PASS");
+  }
+  var body = "action=" + encodeURIComponent("getAllTables") + "&ssid=" + encodeURIComponent(ssid) + "&pass=" + encodeURIComponent(pass);
+  var res = nk.httpRequest(url, "post", {
+    "Content-Type": "application/x-www-form-urlencoded"
+  }, body, 120000);
+  if (res.code < 200 || res.code >= 300) {
+    throw new Error("GSFU HTTP " + res.code);
+  }
+  return unpackAllTables(res.body);
+}
+
+var SYSTEM_USER = "00000000-0000-0000-0000-000000000000";
+var BUILDINGS = {};
+function loadCatalog(ctx, logger, nk) {
+  try {
+    var tables = fetchAllTables(nk, logger, ctx);
+    for (var _i = 0, _Object$keys = Object.keys(tables); _i < _Object$keys.length; _i++) {
+      var sheetName = _Object$keys[_i];
+      if (sheetName == "Buildings") parceBuildings(logger, nk, tables[sheetName]);
+    }
+  } catch (err) {
+    logger.error("Failed to fetch/parse buildings from Google: %s", errorMessage(err));
+    var cached = readBuildings(nk);
+    if (!cached || Object.keys(cached).length === 0) {
+      throw new Error("No buildings catalog in storage and Google fetch failed");
+    }
+    BUILDINGS = cached;
+    logger.warn("Using existing buildings catalog: %s items", Object.keys(BUILDINGS).length);
+  }
+}
+function parceBuildings(logger, nk, sheet) {
+  logger.info("Buildings catalog is updating");
+  var rows = asRows(sheet);
+  var current = readBuildings(nk) || {};
+  var next = {};
+  var addedCount = 0;
+  var updatedCount = 0;
+  var skippedCount = 0;
+  for (var i = 0; i < rows.length; i++) {
+    var parsed = tryParseBuilding(logger, rows[i], i);
+    if (!parsed) {
+      skippedCount++;
+      continue;
+    }
+    if (next[parsed.uid]) {
+      logger.error("Duplicate building Uid '%s' (row %s), skipped", parsed.uid, i);
+      skippedCount++;
+      continue;
+    }
+    next[parsed.uid] = parsed.info;
+    if (!current[parsed.uid]) addedCount++;else if (!isSameBuilding(current[parsed.uid], parsed.info)) updatedCount++;
+  }
+  if (Object.keys(next).length === 0) {
+    logger.error("No valid buildings in sheet, storage not overwritten");
+    BUILDINGS = current;
+    return;
+  }
+  var removedCount = 0;
+  for (var _i2 = 0, _Object$keys2 = Object.keys(current); _i2 < _Object$keys2.length; _i2++) {
+    var uid = _Object$keys2[_i2];
+    if (!next[uid]) removedCount++;
+  }
+  persistBuildings(nk, next);
+  BUILDINGS = next;
+  logger.info("Buildings added=%d updated=%d removed=%d skipped=%d total=%d", addedCount, updatedCount, removedCount, skippedCount, Object.keys(next).length);
+}
+function tryParseBuilding(logger, row, rowIndex) {
+  var _a, _b, _c, _d, _e;
+  try {
+    var uid = String((_a = row["Uid"]) !== null && _a !== void 0 ? _a : "").trim();
+    if (uid.includes("~")) return null;
+    if (!uid) {
+      logger.error("Buildings row %s: empty Uid, skipped", rowIndex);
+      return null;
+    }
+    var prod = parseEnumCount(row["Production"]);
+    var info = {
+      cost: String((_b = row["Cost"]) !== null && _b !== void 0 ? _b : ""),
+      product: String((_c = row["Production"]) !== null && _c !== void 0 ? _c : ""),
+      profession: String(row["Profession"] || "None"),
+      requirements: String((_d = row["Requirements"]) !== null && _d !== void 0 ? _d : ""),
+      productionCost: getTimeInSeconds(row["Production Cost"]),
+      type: String((_e = row["Type"]) !== null && _e !== void 0 ? _e : ""),
+      productionType: prod ? prod.name : "",
+      productionCount: prod ? prod.count : 0
+    };
+    return {
+      uid: uid,
+      info: info
+    };
+  } catch (err) {
+    logger.error("Buildings row %s uid=%s: %s, skipped", rowIndex, row["Uid"], errorMessage(err));
+    return null;
+  }
+}
+function isSameBuilding(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+function readBuildings(nk) {
+  var rows = nk.storageRead([{
+    collection: "catalog",
+    key: "buildings",
+    userId: SYSTEM_USER
+  }]);
+  if (!rows || !rows.length) return null;
+  var value = rows[0].value;
+  return value;
+}
+function persistBuildings(nk, buildings) {
+  nk.storageWrite([{
+    collection: "catalog",
+    key: "buildings",
+    userId: SYSTEM_USER,
+    value: buildings,
+    permissionRead: 0,
+    permissionWrite: 0
+  }]);
+}
+function asRows(value) {
+  return Array.isArray(value) ? value : [];
+}
+function errorMessage(err) {
+  return err instanceof Error ? err.message : String(err);
+}
+function parseEnumCount(str) {
+  var m = String(str || "").trim().match(/^([a-zA-Z_][a-zA-Z0-9_]*)\((\d+)\)$/);
+  if (!m) return null;
+  return {
+    name: m[1],
+    count: parseInt(m[2], 10)
+  };
+}
+function getTimeInSeconds(timeInStr) {
+  if (!timeInStr) {
+    return 0;
+  }
+  var totalSeconds = 0;
+  var timeParts = String(timeInStr).split(",");
+  for (var i = 0; i < timeParts.length; i++) {
+    var trimmedPart = timeParts[i].trim();
+    if (!trimmedPart) {
+      continue;
+    }
+    var openBracketIndex = trimmedPart.indexOf("(");
+    var closeBracketIndex = trimmedPart.indexOf(")");
+    if (openBracketIndex === -1 || closeBracketIndex === -1 || closeBracketIndex <= openBracketIndex) {
+      continue;
+    }
+    var timeType = trimmedPart.substring(0, openBracketIndex).trim().toLowerCase();
+    var valueStr = trimmedPart.substring(openBracketIndex + 1, closeBracketIndex).trim();
+    var value = parseInt(valueStr, 10);
+    if (isNaN(value) || value < 0) {
+      continue;
+    }
+    if (timeType === "seconds") {
+      totalSeconds += value;
+    } else if (timeType === "minutes") {
+      totalSeconds += value * 60;
+    } else if (timeType === "hours") {
+      totalSeconds += value * 3600;
+    } else if (timeType === "days") {
+      totalSeconds += value * 86400;
+    }
+  }
+  return totalSeconds;
+}
+
+function _typeof(o) {
+  "@babel/helpers - typeof";
+
+  return _typeof = "function" == typeof Symbol && "symbol" == typeof Symbol.iterator ? function (o) {
+    return typeof o;
+  } : function (o) {
+    return o && "function" == typeof Symbol && o.constructor === Symbol && o !== Symbol.prototype ? "symbol" : typeof o;
+  }, _typeof(o);
+}
+
+function buildDefaultGameData() {
+  return {
+    PlayerData: {
+      characters: {
+        CommonHero1_0: {
+          level: 1,
+          model: "CommonHero1"
+        }
+      }
+    },
+    WorldObjects: {
+      spawnResources: {
+        SpawnFood1: {
+          miningTime: 10,
+          resourceCount: 1000,
+          type: "food"
+        },
+        SpawnFood2: {
+          miningTime: 10,
+          resourceCount: 1000,
+          type: "food"
+        },
+        SpawnWood2: {
+          miningTime: 10,
+          resourceCount: 1000,
+          type: "food"
+        },
+        SpawnStone3: {
+          miningTime: 10,
+          resourceCount: 1000,
+          type: "food"
+        },
+        SpawnStone4: {
+          miningTime: 10,
+          resourceCount: 1000,
+          type: "food"
+        },
+        SpawnCooper1: {
+          miningTime: 10,
+          resourceCount: 1000,
+          type: "copper"
+        },
+        SpawnCooper2: {
+          miningTime: 10,
+          resourceCount: 1000,
+          type: "copper"
+        },
+        SpawnWood1: {
+          miningTime: 10,
+          resourceCount: 1500,
+          type: "wood"
+        }
+      }
+    }
+  };
+}
+function createDefaultData(nk, logger, userId) {
+  var collection = "save";
+  var key = "game_data";
+  var existing = nk.storageRead([{
+    collection: collection,
+    key: key,
+    userId: userId
+  }]);
+  if (existing && existing.length > 0) {
+    logger.info("Default data already exists for %s, skip", userId);
+    return;
+  }
+  nk.storageWrite([{
+    collection: collection,
+    key: key,
+    userId: userId,
+    value: buildDefaultGameData(),
+    permissionRead: 1,
+    permissionWrite: 0
+  }]);
+  logger.info("Default game_data written for %s", userId);
+}
+function rpcSaveGameData(ctx, logger, nk, payload) {
+  var userId = ctx.userId;
+  if (!userId) {
+    throw new Error("rpcSaveGameData: no session");
+  }
+  var body = JSON.parse(payload || "{}");
+  var packedData = body.packedData;
+  var mergeWithExisting = body.mergeWithExisting !== false;
+  if (!packedData || _typeof(packedData) !== "object") {
+    throw new Error("rpcSaveGameData: packedData required");
+  }
+  var saved = getData(nk, logger, userId, packedData, mergeWithExisting);
+  return JSON.stringify(saved);
+}
+function getData(nk, _logger, userId, packedData, mergeWithExisting) {
+  var collection = "save";
+  var key = "game_data";
+  var reads = nk.storageRead([{
+    collection: collection,
+    key: key,
+    userId: userId
+  }]);
+  var existingData = {};
+  if (reads && reads.length > 0 && reads[0].value) {
+    existingData = reads[0].value;
+  }
+  var toWrite;
+  if (mergeWithExisting) {
+    if (packedData.PlayerData) {
+      delete packedData.PlayerData.tookResources;
+      delete packedData.PlayerData.resources;
+    }
+    toWrite = mergeDeep(existingData, packedData);
+  } else {
+    toWrite = packedData;
+  }
+  nk.storageWrite([{
+    collection: collection,
+    key: key,
+    userId: userId,
+    value: toWrite,
+    permissionRead: 1,
+    permissionWrite: 0
+  }]);
+  return toWrite;
+}
+function mergeDeep(target, source) {
+  if (!target || _typeof(target) !== "object" || Array.isArray(target)) {
+    target = {};
+  }
+  var result = cloneJson(target);
+  Object.keys(source).forEach(function (name) {
+    var srcVal = source[name];
+    var dstVal = result[name];
+    if (dstVal === undefined) {
+      result[name] = cloneJson(srcVal);
+    } else if (isPlainObject(srcVal) && isPlainObject(dstVal)) {
+      result[name] = mergeDeep(dstVal, srcVal);
+    } else {
+      result[name] = cloneJson(srcVal);
+    }
+  });
+  return result;
+}
+function isPlainObject(v) {
+  return v !== null && _typeof(v) === "object" && !Array.isArray(v);
+}
+function cloneJson(v) {
+  return JSON.parse(JSON.stringify(v));
+}
+function rpcExtractResource(ctx, logger, nk, payload) {
+  var userId = ctx.userId;
+  if (!userId) {
+    throw new Error("rpcExtractResource: no session");
+  }
+  var uid = JSON.parse(payload || "{}").uid;
+  if (!uid) {
+    throw new Error("rpcExtractResource: uid required");
+  }
+  var reads = nk.storageRead([{
+    collection: "save",
+    key: "game_data",
+    userId: userId
+  }]);
+  if (!reads || reads.length === 0) {
+    throw new Error("rpcExtractResource: no save");
+  }
+  var saveData = reads[0].value;
+  var worldObjects = saveData.WorldObjects;
+  var spawnResources = worldObjects && worldObjects.spawnResources;
+  var spawn = spawnResources && spawnResources[uid];
+  if (!spawn || !spawnResources) {
+    logger.info("extract skip, no spawn %s for %s", uid, userId);
+    return JSON.stringify(saveData);
+  }
+  var count = spawn.resourceCount;
+  var type = spawn.type;
+  if (typeof count === "number" && count > 0 && type) {
+    addPlayerResources(saveData, String(type), count);
+  }
+  delete spawnResources[uid];
+  nk.storageWrite([{
+    collection: "save",
+    key: "game_data",
+    userId: userId,
+    value: saveData,
+    permissionRead: 1,
+    permissionWrite: 0
+  }]);
+  return JSON.stringify(saveData);
+}
+function addPlayerResources(saveData, resourceType, resourceCount) {
+  if (!saveData.PlayerData) {
+    saveData.PlayerData = {};
+  }
+  if (!saveData.PlayerData.resources) {
+    saveData.PlayerData.resources = {};
+  }
+  var current = saveData.PlayerData.resources[resourceType] || 0;
+  saveData.PlayerData.resources[resourceType] = current + resourceCount;
+}
+
+function InitModule(ctx, logger, nk, initializer) {
+  loadCatalog(ctx, logger, nk);
+  initializer.registerAfterAuthenticateEmail(afterAuthenticateCreateDefaultData);
+  initializer.registerAfterAuthenticateDevice(afterAuthenticateCreateDefaultData);
+  initializer.registerAfterAuthenticateGoogle(afterAuthenticateCreateDefaultData);
+  initializer.registerAfterAuthenticateApple(afterAuthenticateCreateDefaultData);
+  logger.info("InitModule: after-authenticate hooks registered");
+  initializer.registerRpc("save_game_data", rpcSaveGameData);
+  initializer.registerRpc("extract_resource", rpcExtractResource);
+}
+function afterAuthenticateCreateDefaultData(ctx, logger, nk, data, _request) {
+  if (!data.created) {
+    return;
+  }
+  var userId = ctx.userId;
+  if (!userId) {
+    logger.error("createDefaultData skipped: no userId");
+    return;
+  }
+  try {
+    createDefaultData(nk, logger, userId);
+  } catch (err) {
+    var message = err instanceof Error ? err.message : String(err);
+    logger.error("createDefaultData failed for %s: %s", userId, message);
+    throw err;
+  }
+}
+!InitModule && InitModule.bind(null);

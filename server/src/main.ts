@@ -1,0 +1,47 @@
+import { loadCatalog } from "./data_parce";
+import { createDefaultData, rpcExtractResource, rpcSaveGameData } from "./save";
+
+function InitModule(
+    ctx: nkruntime.Context,
+    logger: nkruntime.Logger,
+    nk: nkruntime.Nakama,
+    initializer: nkruntime.Initializer
+) {
+    loadCatalog(ctx, logger, nk);
+
+    initializer.registerAfterAuthenticateEmail(afterAuthenticateCreateDefaultData);
+    initializer.registerAfterAuthenticateDevice(afterAuthenticateCreateDefaultData);
+    initializer.registerAfterAuthenticateGoogle(afterAuthenticateCreateDefaultData);
+    initializer.registerAfterAuthenticateApple(afterAuthenticateCreateDefaultData);
+    logger.info("InitModule: after-authenticate hooks registered");
+    initializer.registerRpc("save_game_data", rpcSaveGameData);
+    initializer.registerRpc("extract_resource", rpcExtractResource);
+}
+
+function afterAuthenticateCreateDefaultData(
+    ctx: nkruntime.Context,
+    logger: nkruntime.Logger,
+    nk: nkruntime.Nakama,
+    data: nkruntime.Session,
+    _request: unknown
+) {
+    if (!data.created) {
+        return;
+    }
+    var userId = ctx.userId;
+    if (!userId) {
+        logger.error("createDefaultData skipped: no userId");
+        return;
+    }
+    try {
+        createDefaultData(nk, logger, userId);
+    } catch (err) {
+        var message = err instanceof Error ? err.message : String(err);
+        logger.error("createDefaultData failed for %s: %s", userId, message);
+        throw err;
+    }
+}
+
+// Reference InitModule to avoid it getting removed on build
+// https://heroiclabs.com/docs/nakama/server-framework/typescript-runtime/
+!InitModule && InitModule.bind(null);
