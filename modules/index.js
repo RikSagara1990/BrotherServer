@@ -44,59 +44,66 @@ function fetchAllTables(nk, _logger, ctx) {
 }
 
 var SYSTEM_USER = "00000000-0000-0000-0000-000000000000";
+var CatalogKey;
+(function (CatalogKey) {
+  CatalogKey["Buildings"] = "buildings";
+  CatalogKey["Characters"] = "characters";
+})(CatalogKey || (CatalogKey = {}));
 var BUILDINGS = {};
+var CHARACTERS = {};
 function loadCatalog(ctx, logger, nk) {
   try {
     var tables = fetchAllTables(nk, logger, ctx);
     for (var _i = 0, _Object$keys = Object.keys(tables); _i < _Object$keys.length; _i++) {
       var sheetName = _Object$keys[_i];
-      if (sheetName == "Buildings") parceBuildings(logger, nk, tables[sheetName]);
+      if (sheetName === "Buildings") {
+        BUILDINGS = parseCatalog(logger, nk, CatalogKey.Buildings, tables[sheetName], tryParseBuilding) || {};
+      } else if (sheetName === "Characters") {
+        CHARACTERS = parseCatalog(logger, nk, CatalogKey.Characters, tables[sheetName], tryParseCharacter) || {};
+      }
     }
   } catch (err) {
-    logger.error("Failed to fetch/parse buildings from Google: %s", errorMessage(err));
-    var cached = readBuildings(nk);
-    if (!cached || Object.keys(cached).length === 0) {
-      throw new Error("No buildings catalog in storage and Google fetch failed");
-    }
-    BUILDINGS = cached;
+    logger.error("Failed to fetch/parse data from Google: %s", errorMessage(err));
+    BUILDINGS = getCatalog(nk, CatalogKey.Buildings) || {};
     logger.warn("Using existing buildings catalog: %s items", Object.keys(BUILDINGS).length);
+    CHARACTERS = getCatalog(nk, CatalogKey.Characters) || {};
+    logger.warn("Using existing characters catalog: %s items", Object.keys(CHARACTERS).length);
   }
 }
-function parceBuildings(logger, nk, sheet) {
-  logger.info("Buildings catalog is updating");
+function parseCatalog(logger, nk, catalogKey, sheet, parseRow) {
+  logger.info("%s catalog is updating", catalogKey);
   var rows = asRows(sheet);
-  var current = readBuildings(nk) || {};
+  var current = getCatalog(nk, catalogKey) || {};
   var next = {};
   var addedCount = 0;
   var updatedCount = 0;
   var skippedCount = 0;
   for (var i = 0; i < rows.length; i++) {
-    var parsed = tryParseBuilding(logger, rows[i], i);
+    var parsed = parseRow(logger, rows[i], i);
     if (!parsed) {
       skippedCount++;
       continue;
     }
     if (next[parsed.uid]) {
-      logger.error("Duplicate building Uid '%s' (row %s), skipped", parsed.uid, i);
+      logger.error("Duplicate %s Uid '%s' (row %s), skipped", catalogKey, parsed.uid, i);
       skippedCount++;
       continue;
     }
     next[parsed.uid] = parsed.info;
-    if (!current[parsed.uid]) addedCount++;else if (!isSameBuilding(current[parsed.uid], parsed.info)) updatedCount++;
+    if (!current[parsed.uid]) addedCount++;else if (!isSame(current[parsed.uid], parsed.info)) updatedCount++;
   }
   if (Object.keys(next).length === 0) {
-    logger.error("No valid buildings in sheet, storage not overwritten");
-    BUILDINGS = current;
-    return;
+    logger.error("No valid %s in sheet, storage not overwritten", catalogKey);
+    return current;
   }
   var removedCount = 0;
   for (var _i2 = 0, _Object$keys2 = Object.keys(current); _i2 < _Object$keys2.length; _i2++) {
     var uid = _Object$keys2[_i2];
     if (!next[uid]) removedCount++;
   }
-  persistBuildings(nk, next);
-  BUILDINGS = next;
-  logger.info("Buildings added=%d updated=%d removed=%d skipped=%d total=%d", addedCount, updatedCount, removedCount, skippedCount, Object.keys(next).length);
+  setCatalog(nk, catalogKey, next);
+  logger.info("%s added=%d updated=%d removed=%d skipped=%d total=%d", catalogKey, addedCount, updatedCount, removedCount, skippedCount, Object.keys(next).length);
+  return next;
 }
 function tryParseBuilding(logger, row, rowIndex) {
   var _a, _b, _c, _d, _e;
@@ -127,25 +134,56 @@ function tryParseBuilding(logger, row, rowIndex) {
     return null;
   }
 }
-function isSameBuilding(a, b) {
+function tryParseCharacter(logger, row, rowIndex) {
+  var _a, _b, _c, _d;
+  try {
+    var uid = String((_a = row["Uid"]) !== null && _a !== void 0 ? _a : "").trim();
+    if (uid.includes("~")) return null;
+    if (!uid) {
+      logger.error("Character row %s: empty Uid, skipped", rowIndex);
+      return null;
+    }
+    var info = {
+      rare: String((_b = row["Rare"]) !== null && _b !== void 0 ? _b : ""),
+      "class": String((_c = row["Class"]) !== null && _c !== void 0 ? _c : ""),
+      atk: Number(row["Atk"] || 0),
+      def: Number(row["Def"] || 0),
+      hp: Number(row["Hp"] || 0),
+      lumberjack: Number(row["Lumberjack"] || 0),
+      farmer: Number(row["Farmer"] || 0),
+      miner: Number(row["Miner"] || 0),
+      instructor: Number(row["Instructor"] || 0),
+      doctor: Number(row["Doctor"] || 0),
+      builder: Number(row["Builder"] || 0),
+      unblocking: String((_d = row["Unblocking"]) !== null && _d !== void 0 ? _d : "")
+    };
+    return {
+      uid: uid,
+      info: info
+    };
+  } catch (err) {
+    logger.error("Characters row %s uid=%s: %s, skipped", rowIndex, row["Uid"], errorMessage(err));
+    return null;
+  }
+}
+function isSame(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
-function readBuildings(nk) {
+function getCatalog(nk, key) {
   var rows = nk.storageRead([{
     collection: "catalog",
-    key: "buildings",
+    key: key,
     userId: SYSTEM_USER
   }]);
   if (!rows || !rows.length) return null;
-  var value = rows[0].value;
-  return value;
+  return rows[0].value;
 }
-function persistBuildings(nk, buildings) {
+function setCatalog(nk, key, items) {
   nk.storageWrite([{
     collection: "catalog",
-    key: "buildings",
+    key: key,
     userId: SYSTEM_USER,
-    value: buildings,
+    value: items,
     permissionRead: 0,
     permissionWrite: 0
   }]);
@@ -319,6 +357,7 @@ function getData(nk, _logger, userId, packedData, mergeWithExisting) {
       delete packedData.PlayerData.tookResources;
       delete packedData.PlayerData.resources;
     }
+    applyBuildingExtract(existingData, packedData);
     toWrite = mergeDeep(existingData, packedData);
   } else {
     toWrite = packedData;
@@ -332,6 +371,58 @@ function getData(nk, _logger, userId, packedData, mergeWithExisting) {
     permissionWrite: 0
   }]);
   return toWrite;
+}
+function applyBuildingExtract(existing, incoming) {
+  var incomingBuildings = incoming.PlayerData && incoming.PlayerData.buildings;
+  if (!incomingBuildings) return;
+  var now = Math.floor(Date.now() / 1000);
+  Object.keys(incomingBuildings).forEach(function (uid) {
+    var incomingBuild = incomingBuildings[uid];
+    if (!incomingBuild || incomingBuild.extractTime == null) return;
+    var savedBuild = existing.PlayerData && existing.PlayerData.buildings && existing.PlayerData.buildings[uid];
+    if (!savedBuild || savedBuild.extractTime == null) return;
+    var catalog = BUILDINGS[uid];
+    if (!catalog || catalog.type !== "Resource") return;
+    var nextTime = Math.min(Number(incomingBuild.extractTime), now);
+    var prevTime = Number(savedBuild.extractTime);
+    var delta = nextTime - prevTime;
+    if (delta <= 0 || catalog.productionCost <= 0) return;
+    var level = Number(savedBuild.level) || 1;
+    var perTick = Math.floor(catalog.productionCount * Math.pow(1.25, level - 1));
+    var profLv = getWorkerProfessionLevel(existing, savedBuild.worker, catalog.profession);
+    if (profLv > 0) {
+      perTick = perTick + Math.floor(profLv * 0.5 * perTick);
+    }
+    var ticks = Math.floor(delta / catalog.productionCost);
+    var amount = perTick * ticks;
+    if (amount > 0) {
+      addPlayerResources(existing, catalog.productionType, amount);
+    }
+  });
+}
+function getWorkerProfessionLevel(existing, workerUid, profession) {
+  if (!workerUid || !profession) {
+    return 0;
+  }
+  var uid = String(workerUid);
+  var characters = existing.PlayerData && existing.PlayerData.characters;
+  var worker = characters && characters[uid];
+  if (!worker) {
+    return 0;
+  }
+  var fromSave = worker.professions && worker.professions[profession];
+  var saveLevel = Number(fromSave);
+  if (saveLevel > 0) {
+    return saveLevel;
+  }
+  var modelUid = String(worker.model || uid);
+  var catalog = CHARACTERS[modelUid];
+  if (!catalog) {
+    return 0;
+  }
+  var field = profession.toLowerCase();
+  var fromCatalog = Number(catalog[field]);
+  return fromCatalog > 0 ? fromCatalog : 0;
 }
 function mergeDeep(target, source) {
   if (!target || _typeof(target) !== "object" || Array.isArray(target)) {

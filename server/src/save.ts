@@ -1,3 +1,4 @@
+import { BUILDINGS, CHARACTERS, CharacterInfo } from "./data_parce";
 type JsonObject = { [key: string]: any };
 
 function buildDefaultGameData(): JsonObject {
@@ -79,6 +80,7 @@ function getData(nk: nkruntime.Nakama, _logger: nkruntime.Logger, userId: string
             delete packedData.PlayerData.tookResources;
             delete packedData.PlayerData.resources;
         }
+        applyBuildingExtract(existingData, packedData);
         toWrite = mergeDeep(existingData, packedData);
     } else {
         toWrite = packedData;
@@ -94,6 +96,68 @@ function getData(nk: nkruntime.Nakama, _logger: nkruntime.Logger, userId: string
         }
     ]);
     return toWrite;
+}
+
+function applyBuildingExtract(existing: JsonObject, incoming: JsonObject): void {
+    var incomingBuildings = incoming.PlayerData && incoming.PlayerData.buildings;
+    if (!incomingBuildings) return;
+    var now = Math.floor(Date.now() / 1000);
+    Object.keys(incomingBuildings).forEach(function (uid) {
+        var incomingBuild = incomingBuildings[uid];
+        if (!incomingBuild || incomingBuild.extractTime == null) return;
+        var savedBuild = existing.PlayerData
+            && existing.PlayerData.buildings
+            && existing.PlayerData.buildings[uid];
+        if (!savedBuild || savedBuild.extractTime == null) return;
+        var catalog = BUILDINGS[uid];
+        if (!catalog || catalog.type !== "Resource") return;
+        var nextTime = Math.min(Number(incomingBuild.extractTime), now);
+        var prevTime = Number(savedBuild.extractTime);
+        var delta = nextTime - prevTime;
+        if (delta <= 0 || catalog.productionCost <= 0) return;
+        var level = Number(savedBuild.level) || 1;
+        var perTick = Math.floor(catalog.productionCount * Math.pow(1.25, level - 1));
+        var profLv = getWorkerProfessionLevel(existing, savedBuild.worker, catalog.profession);
+        if (profLv > 0) {
+            perTick = perTick + Math.floor(profLv * 0.5 * perTick);
+        }
+        var ticks = Math.floor(delta / catalog.productionCost);
+        var amount = perTick * ticks;
+        if (amount > 0) {
+            addPlayerResources(existing, catalog.productionType, amount);
+        }
+    });
+}
+
+function getWorkerProfessionLevel(
+    existing: JsonObject,
+    workerUid: unknown,
+    profession: string
+): number {
+    if (!workerUid || !profession) {
+        return 0;
+    }
+    var uid = String(workerUid);
+    var characters = existing.PlayerData && existing.PlayerData.characters;
+    var worker = characters && characters[uid];
+    if (!worker) {
+        return 0;
+    }
+    // 1) прогресс в сейве: PlayerData.characters[uid].professions.Lumberjack
+    var fromSave = worker.professions && worker.professions[profession];
+    var saveLevel = Number(fromSave);
+    if (saveLevel > 0) {
+        return saveLevel;
+    }
+    // 2) стартовый уровень с листа персонажа (ключ — model, не uid инстанса)
+    var modelUid = String(worker.model || uid);
+    var catalog = CHARACTERS[modelUid];
+    if (!catalog) {
+        return 0;
+    }
+    var field = profession.toLowerCase() as keyof CharacterInfo;
+    var fromCatalog = Number(catalog[field]);
+    return fromCatalog > 0 ? fromCatalog : 0;
 }
 
 function mergeDeep(target: unknown, source: JsonObject): JsonObject {

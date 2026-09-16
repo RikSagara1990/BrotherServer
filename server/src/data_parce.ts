@@ -14,71 +14,100 @@ export type BuildingInfo = {
     productionCount: number;
 };
 
+export type CharacterInfo = {
+    rare: string;
+    class: string;
+    atk: number;
+    def: number;
+    hp: number;
+    lumberjack: number;
+    farmer: number;
+    miner: number;
+    instructor: number;
+    doctor: number;
+    builder: number;
+    unblocking: string;
+}
+
+enum CatalogKey {
+    Buildings = "buildings",
+    Characters = "characters",
+}
+
+type CatalogMap<T> = { [uid: string]: T };
+
 export var BUILDINGS: { [uid: string]: BuildingInfo } = {};
+export var CHARACTERS: { [uid: string]: CharacterInfo } = {};
 
 export function loadCatalog(ctx: nkruntime.Context, logger: nkruntime.Logger, nk: nkruntime.Nakama): void {
     try {
         var tables = fetchAllTables(nk, logger, ctx);
         for (var sheetName of Object.keys(tables)) {
-            if (sheetName == "Buildings")
-                parceBuildings(logger, nk, tables[sheetName]);
+            if (sheetName === "Buildings") {
+                BUILDINGS = parseCatalog(logger, nk, CatalogKey.Buildings, tables[sheetName], tryParseBuilding) || {};
+            } else if (sheetName === "Characters") {
+                CHARACTERS = parseCatalog(logger, nk, CatalogKey.Characters, tables[sheetName], tryParseCharacter) || {};
+            }
         }
     } catch (err) {
-        logger.error("Failed to fetch/parse buildings from Google: %s", errorMessage(err));
-        var cached = readBuildings(nk);
-        if (!cached || Object.keys(cached).length === 0) {
-            throw new Error("No buildings catalog in storage and Google fetch failed");
-        }
-        BUILDINGS = cached;
+        logger.error("Failed to fetch/parse data from Google: %s", errorMessage(err));
+        BUILDINGS = getCatalog<BuildingInfo>(nk, CatalogKey.Buildings) || {};
         logger.warn("Using existing buildings catalog: %s items", Object.keys(BUILDINGS).length);
+        CHARACTERS = getCatalog<CharacterInfo>(nk, CatalogKey.Characters) || {};
+        logger.warn("Using existing characters catalog: %s items", Object.keys(CHARACTERS).length);
     }
 }
 
-function parceBuildings(logger: nkruntime.Logger, nk: nkruntime.Nakama, sheet: unknown): void {
-    logger.info("Buildings catalog is updating");
+type Parsed<T> = { uid: string, info: T };
+type ParseRow<T> = (
+    logger: nkruntime.Logger,
+    row: BuildingRow,
+    rowIndex: number
+) => Parsed<T> | null;
 
+function parseCatalog<T>(
+    logger: nkruntime.Logger,
+    nk: nkruntime.Nakama,
+    catalogKey: CatalogKey,
+    sheet: unknown,
+    parseRow: ParseRow<T>
+): CatalogMap<T> | null {
+    logger.info("%s catalog is updating", catalogKey);
     var rows = asRows(sheet);
-    // var incoming = buildBuildingsIndex(asRows(sheet));
-    var current = readBuildings(nk) || {};
-    var next: { [uid: string]: BuildingInfo } = {};
-
+    var current = getCatalog<T>(nk, catalogKey) || {};
+    var next: CatalogMap<T> = {};
     var addedCount = 0;
     var updatedCount = 0;
     var skippedCount = 0;
-
     for (var i = 0; i < rows.length; i++) {
-        var parsed = tryParseBuilding(logger, rows[i], i);
+        var parsed = parseRow(logger, rows[i], i);
         if (!parsed) {
             skippedCount++;
             continue;
         }
         if (next[parsed.uid]) {
-            logger.error("Duplicate building Uid '%s' (row %s), skipped", parsed.uid, i);
+            logger.error("Duplicate %s Uid '%s' (row %s), skipped", catalogKey, parsed.uid, i);
             skippedCount++;
             continue;
         }
         next[parsed.uid] = parsed.info;
-
         if (!current[parsed.uid]) addedCount++;
-        else if (!isSameBuilding(current[parsed.uid], parsed.info)) updatedCount++;
+        else if (!isSame(current[parsed.uid], parsed.info)) updatedCount++;
     }
-
     if (Object.keys(next).length === 0) {
-        logger.error("No valid buildings in sheet, storage not overwritten");
-        BUILDINGS = current;
-        return;
+        logger.error("No valid %s in sheet, storage not overwritten", catalogKey);
+        return current;
     }
     var removedCount = 0;
     for (var uid of Object.keys(current)) {
         if (!next[uid]) removedCount++;
     }
-
-
-    persistBuildings(nk, next);
-    BUILDINGS = next;
-    logger.info("Buildings added=%d updated=%d removed=%d skipped=%d total=%d",
-        addedCount, updatedCount, removedCount, skippedCount, Object.keys(next).length);
+    setCatalog(nk, catalogKey, next);
+    logger.info("%s added=%d updated=%d removed=%d skipped=%d total=%d",
+        catalogKey, addedCount, updatedCount, removedCount, skippedCount, Object.keys(next).length);
+    return next;
 }
+
 
 function tryParseBuilding(
     logger: nkruntime.Logger,
@@ -113,27 +142,63 @@ function tryParseBuilding(
     }
 }
 
-function isSameBuilding(a: BuildingInfo, b: BuildingInfo): boolean {
+function tryParseCharacter(
+    logger: nkruntime.Logger,
+    row: BuildingRow,
+    rowIndex: number
+): { uid: string, info: CharacterInfo } | null {
+    try {
+        var uid = String(row["Uid"] ?? "").trim();
+        if (uid.includes("~"))
+            return null;
+
+        if (!uid) {
+            logger.error("Character row %s: empty Uid, skipped", rowIndex);
+            return null;
+        }
+
+        var info: CharacterInfo = {
+            rare: String(row["Rare"] ?? ""),
+            class: String(row["Class"] ?? ""),
+            atk: Number(row["Atk"] || 0),
+            def: Number(row["Def"] || 0),
+            hp: Number(row["Hp"] || 0),
+            lumberjack: Number(row["Lumberjack"] || 0),
+            farmer: Number(row["Farmer"] || 0),
+            miner: Number(row["Miner"] || 0),
+            instructor: Number(row["Instructor"] || 0),
+            doctor: Number(row["Doctor"] || 0),
+            builder: Number(row["Builder"] || 0),
+            unblocking: String(row["Unblocking"] ?? ""),
+        };
+        return { uid: uid, info: info };
+    } catch (err) {
+        logger.error("Characters row %s uid=%s: %s, skipped",
+            rowIndex, row["Uid"], errorMessage(err));
+        return null;
+    }
+}
+
+function isSame<T>(a: T, b: T): boolean {
     return JSON.stringify(a) === JSON.stringify(b);
 }
 
-function readBuildings(nk: nkruntime.Nakama): { [uid: string]: BuildingInfo } | null {
+function getCatalog<T>(nk: nkruntime.Nakama, key: CatalogKey): CatalogMap<T> | null {
     var rows = nk.storageRead([{
         collection: "catalog",
-        key: "buildings",
+        key: key,
         userId: SYSTEM_USER
     }]);
     if (!rows || !rows.length) return null;
-    var value = rows[0].value as { [uid: string]: BuildingInfo };
-    return value;
+    return rows[0].value as CatalogMap<T>;
 }
 
-function persistBuildings(nk: nkruntime.Nakama, buildings: { [uid: string]: BuildingInfo }): void {
+function setCatalog<T>(nk: nkruntime.Nakama, key: CatalogKey, items: CatalogMap<T>): void {
     nk.storageWrite([{
         collection: "catalog",
-        key: "buildings",
+        key: key,
         userId: SYSTEM_USER,
-        value: buildings,
+        value: items,
         permissionRead: 0,
         permissionWrite: 0
     }]);
