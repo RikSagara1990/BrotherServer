@@ -30,31 +30,55 @@ export type CharacterInfo = {
 }
 
 enum CatalogKey {
-    Buildings = "buildings",
-    Characters = "characters",
+    Buildings = "Buildings",
+    Characters = "Characters",
+    Constants = "Constants",
+}
+
+export enum GameConstant {
+    ProfessionProductMultiply = "ProfessionProductMultiply",
+    BuildingResourceLevelMultiply = "BuildingResourceLevelMultiply",
 }
 
 type CatalogMap<T> = { [uid: string]: T };
 
+export type GameConstantsInfo = { [name: string]: number };
+
 export var BUILDINGS: { [uid: string]: BuildingInfo } = {};
 export var CHARACTERS: { [uid: string]: CharacterInfo } = {};
+export var CONSTANTS: GameConstantsInfo = {};
+
+export function getConstant(name: GameConstant, fallback: number): number {
+    var value = CONSTANTS[name];
+    if (typeof value !== "number" || isNaN(value)) {
+        return fallback;
+    }
+    return value;
+}
 
 export function loadCatalog(ctx: nkruntime.Context, logger: nkruntime.Logger, nk: nkruntime.Nakama): void {
+    BUILDINGS = getCatalog<{ [uid: string]: BuildingInfo }>(nk, CatalogKey.Buildings) || {};
+    CHARACTERS = getCatalog<{ [uid: string]: CharacterInfo }>(nk, CatalogKey.Characters) || {};
+    CONSTANTS = getCatalog<GameConstantsInfo>(nk, CatalogKey.Constants) || {};
     try {
         var tables = fetchAllTables(nk, logger, ctx);
         for (var sheetName of Object.keys(tables)) {
-            if (sheetName === "Buildings") {
+            if (sheetName === (CatalogKey.Buildings as string)) {
                 BUILDINGS = parseCatalog(logger, nk, CatalogKey.Buildings, tables[sheetName], tryParseBuilding) || {};
-            } else if (sheetName === "Characters") {
+            } else if (sheetName === (CatalogKey.Characters as string)) {
                 CHARACTERS = parseCatalog(logger, nk, CatalogKey.Characters, tables[sheetName], tryParseCharacter) || {};
+            } else if (sheetName === (CatalogKey.Constants as string)) {
+                CONSTANTS = parseConstants(logger, nk, tables[sheetName]);
             }
         }
     } catch (err) {
         logger.error("Failed to fetch/parse data from Google: %s", errorMessage(err));
-        BUILDINGS = getCatalog<BuildingInfo>(nk, CatalogKey.Buildings) || {};
+        BUILDINGS = getCatalog<{ [uid: string]: BuildingInfo }>(nk, CatalogKey.Buildings) || {};
         logger.warn("Using existing buildings catalog: %s items", Object.keys(BUILDINGS).length);
-        CHARACTERS = getCatalog<CharacterInfo>(nk, CatalogKey.Characters) || {};
+        CHARACTERS = getCatalog<{ [uid: string]: CharacterInfo }>(nk, CatalogKey.Characters) || {};
         logger.warn("Using existing characters catalog: %s items", Object.keys(CHARACTERS).length);
+        CONSTANTS = getCatalog<GameConstantsInfo>(nk, CatalogKey.Constants) || {};
+        logger.warn("Using existing constants catalog");
     }
 }
 
@@ -74,7 +98,7 @@ function parseCatalog<T>(
 ): CatalogMap<T> | null {
     logger.info("%s catalog is updating", catalogKey);
     var rows = asRows(sheet);
-    var current = getCatalog<T>(nk, catalogKey) || {};
+    var current = getCatalog<CatalogMap<T>>(nk, catalogKey) || {};
     var next: CatalogMap<T> = {};
     var addedCount = 0;
     var updatedCount = 0;
@@ -102,12 +126,54 @@ function parseCatalog<T>(
     for (var uid of Object.keys(current)) {
         if (!next[uid]) removedCount++;
     }
+    if (addedCount === 0 && updatedCount === 0 && removedCount === 0) {
+        logger.info("%s unchanged skipped=%d total=%d",
+            catalogKey, skippedCount, Object.keys(next).length);
+        return current;
+    }
     setCatalog(nk, catalogKey, next);
     logger.info("%s added=%d updated=%d removed=%d skipped=%d total=%d",
         catalogKey, addedCount, updatedCount, removedCount, skippedCount, Object.keys(next).length);
     return next;
 }
 
+
+function parseConstants(logger: nkruntime.Logger, nk: nkruntime.Nakama, sheet: unknown): GameConstantsInfo {
+    logger.info("%s catalog is updating", CatalogKey.Constants);
+    var rows = asRows(sheet);
+    var current = getCatalog<GameConstantsInfo>(nk, CatalogKey.Constants) || {};
+    var next: GameConstantsInfo = {};
+    var appliedCount = 0;
+    var skippedCount = 0;
+    for (var i = 0; i < rows.length; i++) {
+        var row = rows[i];
+        var name = String(row["Name"] ?? "").trim();
+        if (!name || name.charAt(0) === "~") {
+            skippedCount++;
+            continue;
+        }
+        if (next[name] !== undefined) {
+            logger.error("Duplicate %s Name '%s' (row %s), skipped", CatalogKey.Constants, name, i);
+            skippedCount++;
+            continue;
+        }
+        next[name] = toNumber(row["Value"]);
+        appliedCount++;
+    }
+    if (appliedCount === 0) {
+        logger.error("No valid %s in sheet, storage not overwritten", CatalogKey.Constants);
+        return current;
+    }
+    setCatalog(nk, CatalogKey.Constants, next);
+    logger.info("%s applied=%d skipped=%d total=%d", CatalogKey.Constants, appliedCount, skippedCount, Object.keys(next).length);
+    return next;
+}
+
+function toNumber(value: unknown): number {
+    if (typeof value === "number" && !isNaN(value)) return value;
+    var parsed = parseFloat(String(value ?? ""));
+    return isNaN(parsed) ? 0 : parsed;
+}
 
 function tryParseBuilding(
     logger: nkruntime.Logger,
@@ -180,20 +246,41 @@ function tryParseCharacter(
 }
 
 function isSame<T>(a: T, b: T): boolean {
-    return JSON.stringify(a) === JSON.stringify(b);
+    return canonicalJson(a) === canonicalJson(b);
 }
 
-function getCatalog<T>(nk: nkruntime.Nakama, key: CatalogKey): CatalogMap<T> | null {
+function canonicalJson(value: unknown): string {
+    if (value === null || typeof value !== "object") {
+        return JSON.stringify(value);
+    }
+    if (Array.isArray(value)) {
+        var items: string[] = [];
+        for (var i = 0; i < value.length; i++) {
+            items.push(canonicalJson(value[i]));
+        }
+        return "[" + items.join(",") + "]";
+    }
+    var obj = value as { [key: string]: unknown };
+    var keys = Object.keys(obj).sort();
+    var parts: string[] = [];
+    for (var k = 0; k < keys.length; k++) {
+        var key = keys[k];
+        parts.push(JSON.stringify(key) + ":" + canonicalJson(obj[key]));
+    }
+    return "{" + parts.join(",") + "}";
+}
+
+function getCatalog<T>(nk: nkruntime.Nakama, key: CatalogKey): T | null {
     var rows = nk.storageRead([{
         collection: "catalog",
         key: key,
         userId: SYSTEM_USER
     }]);
     if (!rows || !rows.length) return null;
-    return rows[0].value as CatalogMap<T>;
+    return rows[0].value as T;
 }
 
-function setCatalog<T>(nk: nkruntime.Nakama, key: CatalogKey, items: CatalogMap<T>): void {
+function setCatalog<T>(nk: nkruntime.Nakama, key: CatalogKey, items: T): void {
     nk.storageWrite([{
         collection: "catalog",
         key: key,

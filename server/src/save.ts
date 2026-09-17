@@ -1,5 +1,19 @@
-import { BUILDINGS, CHARACTERS, CharacterInfo } from "./data_parce";
+import { BUILDINGS, CHARACTERS, CharacterInfo, GameConstant, getConstant } from "./data_parce";
+
 type JsonObject = { [key: string]: any };
+
+// JSON-ключи сейва — как pathWraps в DataManager.TryToGetExtractResourceData
+const SAVE_PLAYER_DATA = "PlayerData";
+const SAVE_BUILDINGS = "buildings";
+const SAVE_CHARACTERS = "characters";
+const SAVE_EXTRACT_TIME = "extractTime";
+const SAVE_LEVEL = "level";
+const SAVE_WORKER = "worker";
+const SAVE_PROFESSIONS = "professions";
+const SAVE_MODEL = "model";
+
+// BuildingType.Resource в CustomClasses.cs
+const BUILDING_TYPE_RESOURCE = "Resource";
 
 function buildDefaultGameData(): JsonObject {
     return {
@@ -99,27 +113,30 @@ function getData(nk: nkruntime.Nakama, _logger: nkruntime.Logger, userId: string
 }
 
 function applyBuildingExtract(existing: JsonObject, incoming: JsonObject): void {
-    var incomingBuildings = incoming.PlayerData && incoming.PlayerData.buildings;
+    var incomingPlayer = incoming[SAVE_PLAYER_DATA];
+    var incomingBuildings = incomingPlayer && incomingPlayer[SAVE_BUILDINGS];
     if (!incomingBuildings) return;
     var now = Math.floor(Date.now() / 1000);
     Object.keys(incomingBuildings).forEach(function (uid) {
         var incomingBuild = incomingBuildings[uid];
-        if (!incomingBuild || incomingBuild.extractTime == null) return;
-        var savedBuild = existing.PlayerData
-            && existing.PlayerData.buildings
-            && existing.PlayerData.buildings[uid];
-        if (!savedBuild || savedBuild.extractTime == null) return;
+        if (!incomingBuild || incomingBuild[SAVE_EXTRACT_TIME] == null) return;
+        var existingPlayer = existing[SAVE_PLAYER_DATA];
+        var savedBuild = existingPlayer
+            && existingPlayer[SAVE_BUILDINGS]
+            && existingPlayer[SAVE_BUILDINGS][uid];
+        if (!savedBuild || savedBuild[SAVE_EXTRACT_TIME] == null) return;
         var catalog = BUILDINGS[uid];
-        if (!catalog || catalog.type !== "Resource") return;
-        var nextTime = Math.min(Number(incomingBuild.extractTime), now);
-        var prevTime = Number(savedBuild.extractTime);
+        if (!catalog || catalog.type !== BUILDING_TYPE_RESOURCE) return;
+        var nextTime = Math.min(Number(incomingBuild[SAVE_EXTRACT_TIME]), now);
+        var prevTime = Number(savedBuild[SAVE_EXTRACT_TIME]);
         var delta = nextTime - prevTime;
         if (delta <= 0 || catalog.productionCost <= 0) return;
-        var level = Number(savedBuild.level) || 1;
-        var perTick = Math.floor(catalog.productionCount * Math.pow(1.25, level - 1));
-        var profLv = getWorkerProfessionLevel(existing, savedBuild.worker, catalog.profession);
+        var level = Number(savedBuild[SAVE_LEVEL]) || 1;
+        var perTick = calculateIncreasedResourceExtraction(catalog.productionCount, level);
+        var profLv = getWorkerProfessionLevel(existing, savedBuild[SAVE_WORKER], catalog.profession);
         if (profLv > 0) {
-            perTick = perTick + Math.floor(profLv * 0.5 * perTick);
+            var productMul = getProfessionProductMultiply();
+            perTick = perTick + Math.floor(profLv * productMul * perTick);
         }
         var ticks = Math.floor(delta / catalog.productionCost);
         var amount = perTick * ticks;
@@ -127,6 +144,15 @@ function applyBuildingExtract(existing: JsonObject, incoming: JsonObject): void 
             addPlayerResources(existing, catalog.productionType, amount);
         }
     });
+}
+
+function calculateIncreasedResourceExtraction(baseCount: number, buildingLevel: number): number {
+    var levelMultiply = getConstant(GameConstant.BuildingResourceLevelMultiply, 1.25);
+    return Math.floor(baseCount * Math.pow(levelMultiply, buildingLevel - 1));
+}
+
+function getProfessionProductMultiply(): number {
+    return getConstant(GameConstant.ProfessionProductMultiply, 0.5);
 }
 
 function getWorkerProfessionLevel(
@@ -138,19 +164,18 @@ function getWorkerProfessionLevel(
         return 0;
     }
     var uid = String(workerUid);
-    var characters = existing.PlayerData && existing.PlayerData.characters;
+    var existingPlayer = existing[SAVE_PLAYER_DATA];
+    var characters = existingPlayer && existingPlayer[SAVE_CHARACTERS];
     var worker = characters && characters[uid];
     if (!worker) {
         return 0;
     }
-    // 1) прогресс в сейве: PlayerData.characters[uid].professions.Lumberjack
-    var fromSave = worker.professions && worker.professions[profession];
+    var fromSave = worker[SAVE_PROFESSIONS] && worker[SAVE_PROFESSIONS][profession];
     var saveLevel = Number(fromSave);
     if (saveLevel > 0) {
         return saveLevel;
     }
-    // 2) стартовый уровень с листа персонажа (ключ — model, не uid инстанса)
-    var modelUid = String(worker.model || uid);
+    var modelUid = String(worker[SAVE_MODEL] || uid);
     var catalog = CHARACTERS[modelUid];
     if (!catalog) {
         return 0;

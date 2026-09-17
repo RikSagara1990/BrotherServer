@@ -1,3 +1,13 @@
+function _typeof(o) {
+  "@babel/helpers - typeof";
+
+  return _typeof = "function" == typeof Symbol && "symbol" == typeof Symbol.iterator ? function (o) {
+    return typeof o;
+  } : function (o) {
+    return o && "function" == typeof Symbol && o.constructor === Symbol && o !== Symbol.prototype ? "symbol" : typeof o;
+  }, _typeof(o);
+}
+
 var MSG_TBLS_DATA = "TBLS_DATA";
 var TYPE_STRT = "TYPE_";
 var TYPE_END = "_ENDTYPE\n";
@@ -46,20 +56,39 @@ function fetchAllTables(nk, _logger, ctx) {
 var SYSTEM_USER = "00000000-0000-0000-0000-000000000000";
 var CatalogKey;
 (function (CatalogKey) {
-  CatalogKey["Buildings"] = "buildings";
-  CatalogKey["Characters"] = "characters";
+  CatalogKey["Buildings"] = "Buildings";
+  CatalogKey["Characters"] = "Characters";
+  CatalogKey["Constants"] = "Constants";
 })(CatalogKey || (CatalogKey = {}));
+var GameConstant;
+(function (GameConstant) {
+  GameConstant["ProfessionProductMultiply"] = "ProfessionProductMultiply";
+  GameConstant["BuildingResourceLevelMultiply"] = "BuildingResourceLevelMultiply";
+})(GameConstant || (GameConstant = {}));
 var BUILDINGS = {};
 var CHARACTERS = {};
+var CONSTANTS = {};
+function getConstant(name, fallback) {
+  var value = CONSTANTS[name];
+  if (typeof value !== "number" || isNaN(value)) {
+    return fallback;
+  }
+  return value;
+}
 function loadCatalog(ctx, logger, nk) {
+  BUILDINGS = getCatalog(nk, CatalogKey.Buildings) || {};
+  CHARACTERS = getCatalog(nk, CatalogKey.Characters) || {};
+  CONSTANTS = getCatalog(nk, CatalogKey.Constants) || {};
   try {
     var tables = fetchAllTables(nk, logger, ctx);
     for (var _i = 0, _Object$keys = Object.keys(tables); _i < _Object$keys.length; _i++) {
       var sheetName = _Object$keys[_i];
-      if (sheetName === "Buildings") {
+      if (sheetName === CatalogKey.Buildings) {
         BUILDINGS = parseCatalog(logger, nk, CatalogKey.Buildings, tables[sheetName], tryParseBuilding) || {};
-      } else if (sheetName === "Characters") {
+      } else if (sheetName === CatalogKey.Characters) {
         CHARACTERS = parseCatalog(logger, nk, CatalogKey.Characters, tables[sheetName], tryParseCharacter) || {};
+      } else if (sheetName === CatalogKey.Constants) {
+        CONSTANTS = parseConstants(logger, nk, tables[sheetName]);
       }
     }
   } catch (err) {
@@ -68,6 +97,8 @@ function loadCatalog(ctx, logger, nk) {
     logger.warn("Using existing buildings catalog: %s items", Object.keys(BUILDINGS).length);
     CHARACTERS = getCatalog(nk, CatalogKey.Characters) || {};
     logger.warn("Using existing characters catalog: %s items", Object.keys(CHARACTERS).length);
+    CONSTANTS = getCatalog(nk, CatalogKey.Constants) || {};
+    logger.warn("Using existing constants catalog");
   }
 }
 function parseCatalog(logger, nk, catalogKey, sheet, parseRow) {
@@ -101,9 +132,49 @@ function parseCatalog(logger, nk, catalogKey, sheet, parseRow) {
     var uid = _Object$keys2[_i2];
     if (!next[uid]) removedCount++;
   }
+  if (addedCount === 0 && updatedCount === 0 && removedCount === 0) {
+    logger.info("%s unchanged skipped=%d total=%d", catalogKey, skippedCount, Object.keys(next).length);
+    return current;
+  }
   setCatalog(nk, catalogKey, next);
   logger.info("%s added=%d updated=%d removed=%d skipped=%d total=%d", catalogKey, addedCount, updatedCount, removedCount, skippedCount, Object.keys(next).length);
   return next;
+}
+function parseConstants(logger, nk, sheet) {
+  var _a;
+  logger.info("%s catalog is updating", CatalogKey.Constants);
+  var rows = asRows(sheet);
+  var current = getCatalog(nk, CatalogKey.Constants) || {};
+  var next = {};
+  var appliedCount = 0;
+  var skippedCount = 0;
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    var name = String((_a = row["Name"]) !== null && _a !== void 0 ? _a : "").trim();
+    if (!name || name.charAt(0) === "~") {
+      skippedCount++;
+      continue;
+    }
+    if (next[name] !== undefined) {
+      logger.error("Duplicate %s Name '%s' (row %s), skipped", CatalogKey.Constants, name, i);
+      skippedCount++;
+      continue;
+    }
+    next[name] = toNumber(row["Value"]);
+    appliedCount++;
+  }
+  if (appliedCount === 0) {
+    logger.error("No valid %s in sheet, storage not overwritten", CatalogKey.Constants);
+    return current;
+  }
+  setCatalog(nk, CatalogKey.Constants, next);
+  logger.info("%s applied=%d skipped=%d total=%d", CatalogKey.Constants, appliedCount, skippedCount, Object.keys(next).length);
+  return next;
+}
+function toNumber(value) {
+  if (typeof value === "number" && !isNaN(value)) return value;
+  var parsed = parseFloat(String(value !== null && value !== void 0 ? value : ""));
+  return isNaN(parsed) ? 0 : parsed;
 }
 function tryParseBuilding(logger, row, rowIndex) {
   var _a, _b, _c, _d, _e;
@@ -167,7 +238,27 @@ function tryParseCharacter(logger, row, rowIndex) {
   }
 }
 function isSame(a, b) {
-  return JSON.stringify(a) === JSON.stringify(b);
+  return canonicalJson(a) === canonicalJson(b);
+}
+function canonicalJson(value) {
+  if (value === null || _typeof(value) !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    var items = [];
+    for (var i = 0; i < value.length; i++) {
+      items.push(canonicalJson(value[i]));
+    }
+    return "[" + items.join(",") + "]";
+  }
+  var obj = value;
+  var keys = Object.keys(obj).sort();
+  var parts = [];
+  for (var k = 0; k < keys.length; k++) {
+    var key = keys[k];
+    parts.push(JSON.stringify(key) + ":" + canonicalJson(obj[key]));
+  }
+  return "{" + parts.join(",") + "}";
 }
 function getCatalog(nk, key) {
   var rows = nk.storageRead([{
@@ -237,16 +328,15 @@ function getTimeInSeconds(timeInStr) {
   return totalSeconds;
 }
 
-function _typeof(o) {
-  "@babel/helpers - typeof";
-
-  return _typeof = "function" == typeof Symbol && "symbol" == typeof Symbol.iterator ? function (o) {
-    return typeof o;
-  } : function (o) {
-    return o && "function" == typeof Symbol && o.constructor === Symbol && o !== Symbol.prototype ? "symbol" : typeof o;
-  }, _typeof(o);
-}
-
+var SAVE_PLAYER_DATA = "PlayerData";
+var SAVE_BUILDINGS = "buildings";
+var SAVE_CHARACTERS = "characters";
+var SAVE_EXTRACT_TIME = "extractTime";
+var SAVE_LEVEL = "level";
+var SAVE_WORKER = "worker";
+var SAVE_PROFESSIONS = "professions";
+var SAVE_MODEL = "model";
+var BUILDING_TYPE_RESOURCE = "Resource";
 function buildDefaultGameData() {
   return {
     PlayerData: {
@@ -373,25 +463,28 @@ function getData(nk, _logger, userId, packedData, mergeWithExisting) {
   return toWrite;
 }
 function applyBuildingExtract(existing, incoming) {
-  var incomingBuildings = incoming.PlayerData && incoming.PlayerData.buildings;
+  var incomingPlayer = incoming[SAVE_PLAYER_DATA];
+  var incomingBuildings = incomingPlayer && incomingPlayer[SAVE_BUILDINGS];
   if (!incomingBuildings) return;
   var now = Math.floor(Date.now() / 1000);
   Object.keys(incomingBuildings).forEach(function (uid) {
     var incomingBuild = incomingBuildings[uid];
-    if (!incomingBuild || incomingBuild.extractTime == null) return;
-    var savedBuild = existing.PlayerData && existing.PlayerData.buildings && existing.PlayerData.buildings[uid];
-    if (!savedBuild || savedBuild.extractTime == null) return;
+    if (!incomingBuild || incomingBuild[SAVE_EXTRACT_TIME] == null) return;
+    var existingPlayer = existing[SAVE_PLAYER_DATA];
+    var savedBuild = existingPlayer && existingPlayer[SAVE_BUILDINGS] && existingPlayer[SAVE_BUILDINGS][uid];
+    if (!savedBuild || savedBuild[SAVE_EXTRACT_TIME] == null) return;
     var catalog = BUILDINGS[uid];
-    if (!catalog || catalog.type !== "Resource") return;
-    var nextTime = Math.min(Number(incomingBuild.extractTime), now);
-    var prevTime = Number(savedBuild.extractTime);
+    if (!catalog || catalog.type !== BUILDING_TYPE_RESOURCE) return;
+    var nextTime = Math.min(Number(incomingBuild[SAVE_EXTRACT_TIME]), now);
+    var prevTime = Number(savedBuild[SAVE_EXTRACT_TIME]);
     var delta = nextTime - prevTime;
     if (delta <= 0 || catalog.productionCost <= 0) return;
-    var level = Number(savedBuild.level) || 1;
-    var perTick = Math.floor(catalog.productionCount * Math.pow(1.25, level - 1));
-    var profLv = getWorkerProfessionLevel(existing, savedBuild.worker, catalog.profession);
+    var level = Number(savedBuild[SAVE_LEVEL]) || 1;
+    var perTick = calculateIncreasedResourceExtraction(catalog.productionCount, level);
+    var profLv = getWorkerProfessionLevel(existing, savedBuild[SAVE_WORKER], catalog.profession);
     if (profLv > 0) {
-      perTick = perTick + Math.floor(profLv * 0.5 * perTick);
+      var productMul = getProfessionProductMultiply();
+      perTick = perTick + Math.floor(profLv * productMul * perTick);
     }
     var ticks = Math.floor(delta / catalog.productionCost);
     var amount = perTick * ticks;
@@ -400,22 +493,30 @@ function applyBuildingExtract(existing, incoming) {
     }
   });
 }
+function calculateIncreasedResourceExtraction(baseCount, buildingLevel) {
+  var levelMultiply = getConstant(GameConstant.BuildingResourceLevelMultiply, 1.25);
+  return Math.floor(baseCount * Math.pow(levelMultiply, buildingLevel - 1));
+}
+function getProfessionProductMultiply() {
+  return getConstant(GameConstant.ProfessionProductMultiply, 0.5);
+}
 function getWorkerProfessionLevel(existing, workerUid, profession) {
   if (!workerUid || !profession) {
     return 0;
   }
   var uid = String(workerUid);
-  var characters = existing.PlayerData && existing.PlayerData.characters;
+  var existingPlayer = existing[SAVE_PLAYER_DATA];
+  var characters = existingPlayer && existingPlayer[SAVE_CHARACTERS];
   var worker = characters && characters[uid];
   if (!worker) {
     return 0;
   }
-  var fromSave = worker.professions && worker.professions[profession];
+  var fromSave = worker[SAVE_PROFESSIONS] && worker[SAVE_PROFESSIONS][profession];
   var saveLevel = Number(fromSave);
   if (saveLevel > 0) {
     return saveLevel;
   }
-  var modelUid = String(worker.model || uid);
+  var modelUid = String(worker[SAVE_MODEL] || uid);
   var catalog = CHARACTERS[modelUid];
   if (!catalog) {
     return 0;
