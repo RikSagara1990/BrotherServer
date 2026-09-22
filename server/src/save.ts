@@ -1,11 +1,14 @@
 import { BUILDINGS, CHARACTERS, CharacterInfo, GameConstant, getConstant } from "./data_parce";
-
-type JsonObject = { [key: string]: any };
+import { asObject, getHeroRareMultiply, isPlainObject, JsonObject } from "./utility";
 
 // JSON-ключи сейва — как pathWraps в DataManager.TryToGetExtractResourceData
 const SAVE_PLAYER_DATA = "PlayerData";
+const SAVE_WORLD_OBJECTS = "WorldObjects";
 const SAVE_BUILDINGS = "buildings";
 const SAVE_CHARACTERS = "characters";
+const SAVE_SQUADS = "squads";
+const PLAYER_SQUAD_MARK = "PlayerSquad";
+const RESOURCE_TYPES = ["wood", "food", "copper", "iron", "gold", "seconds"];
 const SAVE_EXTRACT_TIME = "extractTime";
 const SAVE_LEVEL = "level";
 const SAVE_WORKER = "worker";
@@ -204,10 +207,6 @@ function mergeDeep(target: unknown, source: JsonObject): JsonObject {
     return result;
 }
 
-function isPlainObject(v: unknown): v is JsonObject {
-    return v !== null && typeof v === "object" && !Array.isArray(v);
-}
-
 function cloneJson(v: unknown): unknown {
     return JSON.parse(JSON.stringify(v));
 }
@@ -252,7 +251,7 @@ export function rpcExtractResource(ctx: nkruntime.Context, logger: nkruntime.Log
     return JSON.stringify(saveData);
 }
 
-function addPlayerResources(saveData: JsonObject, resourceType: string, resourceCount: number): void {
+export function addPlayerResources(saveData: JsonObject, resourceType: string, resourceCount: number): void {
     if (!saveData.PlayerData) {
         saveData.PlayerData = {};
     }
@@ -261,4 +260,94 @@ function addPlayerResources(saveData: JsonObject, resourceType: string, resource
     }
     var current = saveData.PlayerData.resources[resourceType] || 0;
     saveData.PlayerData.resources[resourceType] = current + resourceCount;
+}
+
+export function readCharacterHp(characterData: JsonObject): number {
+    if (characterData.hp != null && !isNaN(Number(characterData.hp))) {
+        return Number(characterData.hp);
+    }
+    return getHeroHp(String(characterData.model || ""), Number(characterData.level) || 0);
+}
+
+export function getHeroHp(modelUid: string, level: number): number {
+    var catalog = CHARACTERS[modelUid];
+    if (!catalog) {
+        return 0;
+    }
+    var baseHp = Number(catalog.hp) || 0;
+    if (level < 2) {
+        return baseHp;
+    }
+    var rareMultiply = getHeroRareMultiply(String(catalog.rare || ""), level);
+    var classCoefficient = 0;
+    var characterClass = String(catalog.class || "");
+    if (characterClass === "Tank") {
+        classCoefficient = getConstant(GameConstant.HeroTankDefHpCoefficient, 0.75);
+    } else if (characterClass === "Support") {
+        classCoefficient = getConstant(GameConstant.HeroSupportHpDefCoefficient, 0.5);
+    }
+    return Math.trunc(baseHp + (baseHp * (rareMultiply + classCoefficient)));
+}
+
+export function markEnemySquadDead(allData: JsonObject, squadUids: string[]): void {
+    var enemySquadUid = findEnemySquad(squadUids);
+    if (!enemySquadUid) {
+        return;
+    }
+    if (!isPlainObject(allData[SAVE_WORLD_OBJECTS])) {
+        allData[SAVE_WORLD_OBJECTS] = {};
+    }
+    if (!isPlainObject(allData[SAVE_WORLD_OBJECTS][enemySquadUid])) {
+        allData[SAVE_WORLD_OBJECTS][enemySquadUid] = {};
+    }
+    allData[SAVE_WORLD_OBJECTS][enemySquadUid].dead = true;
+}
+
+export function clearSquadPosition(allData: JsonObject, runner: unknown): void {
+    var squadData = getSquad(allData, runner);
+    if (!squadData) {
+        return;
+    }
+    delete squadData.position;
+}
+
+export function getSquad(allData: JsonObject, runner: unknown): JsonObject | null {
+    var squadUid = String(runner || "");
+    if (!squadUid) {
+        return null;
+    }
+    var playerData = asObject(allData[SAVE_PLAYER_DATA]);
+    var squads = playerData && asObject(playerData[SAVE_SQUADS]);
+    if (!squads) {
+        return null;
+    }
+    return asObject(squads[squadUid]);
+}
+
+export function indexOfPlayerSquad(uids: string[]): number {
+    for (var i = 0; i < uids.length; i++) {
+        if (uids[i].indexOf(PLAYER_SQUAD_MARK) !== -1) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+export function findEnemySquad(uids: string[]): string | null {
+    for (var i = 0; i < uids.length; i++) {
+        if (uids[i].indexOf(PLAYER_SQUAD_MARK) === -1) {
+            return uids[i];
+        }
+    }
+    return null;
+}
+
+export function resourceTypeName(value: unknown): string | null {
+    var name = String(value || "").toLowerCase();
+    for (var i = 0; i < RESOURCE_TYPES.length; i++) {
+        if (RESOURCE_TYPES[i] === name) {
+            return RESOURCE_TYPES[i];
+        }
+    }
+    return null;
 }

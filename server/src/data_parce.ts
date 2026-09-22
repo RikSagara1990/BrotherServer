@@ -38,6 +38,11 @@ enum CatalogKey {
 export enum GameConstant {
     ProfessionProductMultiply = "ProfessionProductMultiply",
     BuildingResourceLevelMultiply = "BuildingResourceLevelMultiply",
+    HeroCommonMultiply = "HeroCommonMultiply",
+    HeroRareMultiply = "HeroRareMultiply",
+    HeroEpicMultiply = "HeroEpicMultiply",
+    HeroTankDefHpCoefficient = "heroTankDefHpCoefficient",
+    HeroSupportHpDefCoefficient = "heroSupportHPDefCoefficient",
 }
 
 type CatalogMap<T> = { [uid: string]: T };

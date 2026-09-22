@@ -1,5 +1,6 @@
 import { loadCatalog } from "./data_parce";
 import { createDefaultData, rpcExtractResource, rpcSaveGameData } from "./save";
+import { afterReadGameData } from "./tasks";
 
 function InitModule(
     ctx: nkruntime.Context,
@@ -16,6 +17,7 @@ function InitModule(
     logger.info("InitModule: after-authenticate hooks registered");
     initializer.registerRpc("save_game_data", rpcSaveGameData);
     initializer.registerRpc("extract_resource", rpcExtractResource);
+    initializer.registerAfterReadStorageObjects(afterReadGameData);
 }
 
 function afterAuthenticateCreateDefaultData(

@@ -64,6 +64,11 @@ var GameConstant;
 (function (GameConstant) {
   GameConstant["ProfessionProductMultiply"] = "ProfessionProductMultiply";
   GameConstant["BuildingResourceLevelMultiply"] = "BuildingResourceLevelMultiply";
+  GameConstant["HeroCommonMultiply"] = "HeroCommonMultiply";
+  GameConstant["HeroRareMultiply"] = "HeroRareMultiply";
+  GameConstant["HeroEpicMultiply"] = "HeroEpicMultiply";
+  GameConstant["HeroTankDefHpCoefficient"] = "heroTankDefHpCoefficient";
+  GameConstant["HeroSupportHpDefCoefficient"] = "heroSupportHPDefCoefficient";
 })(GameConstant || (GameConstant = {}));
 var BUILDINGS = {};
 var CHARACTERS = {};
@@ -328,15 +333,45 @@ function getTimeInSeconds(timeInStr) {
   return totalSeconds;
 }
 
-var SAVE_PLAYER_DATA = "PlayerData";
-var SAVE_BUILDINGS = "buildings";
-var SAVE_CHARACTERS = "characters";
+function getHeroRareMultiply(rare, level) {
+  if (rare === "rare") {
+    return getConstant(GameConstant.HeroRareMultiply, 0.05) * level;
+  }
+  if (rare === "epic") {
+    return getConstant(GameConstant.HeroEpicMultiply, 0.03) * level;
+  }
+  return getConstant(GameConstant.HeroCommonMultiply, 0.0175) * level;
+}
+function asStringArray(value) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  var result = [];
+  for (var i = 0; i < value.length; i++) {
+    result.push(String(value[i] || ""));
+  }
+  return result;
+}
+function asObject(value) {
+  return isPlainObject(value) ? value : null;
+}
+function isPlainObject(value) {
+  return value !== null && _typeof(value) === "object" && !Array.isArray(value);
+}
+
+var SAVE_PLAYER_DATA$1 = "PlayerData";
+var SAVE_WORLD_OBJECTS$1 = "WorldObjects";
+var SAVE_BUILDINGS$1 = "buildings";
+var SAVE_CHARACTERS$1 = "characters";
+var SAVE_SQUADS = "squads";
+var PLAYER_SQUAD_MARK = "PlayerSquad";
+var RESOURCE_TYPES = ["wood", "food", "copper", "iron", "gold", "seconds"];
 var SAVE_EXTRACT_TIME = "extractTime";
 var SAVE_LEVEL = "level";
 var SAVE_WORKER = "worker";
 var SAVE_PROFESSIONS = "professions";
 var SAVE_MODEL = "model";
-var BUILDING_TYPE_RESOURCE = "Resource";
+var BUILDING_TYPE_RESOURCE$1 = "Resource";
 function buildDefaultGameData() {
   return {
     PlayerData: {
@@ -463,18 +498,18 @@ function getData(nk, _logger, userId, packedData, mergeWithExisting) {
   return toWrite;
 }
 function applyBuildingExtract(existing, incoming) {
-  var incomingPlayer = incoming[SAVE_PLAYER_DATA];
-  var incomingBuildings = incomingPlayer && incomingPlayer[SAVE_BUILDINGS];
+  var incomingPlayer = incoming[SAVE_PLAYER_DATA$1];
+  var incomingBuildings = incomingPlayer && incomingPlayer[SAVE_BUILDINGS$1];
   if (!incomingBuildings) return;
   var now = Math.floor(Date.now() / 1000);
   Object.keys(incomingBuildings).forEach(function (uid) {
     var incomingBuild = incomingBuildings[uid];
     if (!incomingBuild || incomingBuild[SAVE_EXTRACT_TIME] == null) return;
-    var existingPlayer = existing[SAVE_PLAYER_DATA];
-    var savedBuild = existingPlayer && existingPlayer[SAVE_BUILDINGS] && existingPlayer[SAVE_BUILDINGS][uid];
+    var existingPlayer = existing[SAVE_PLAYER_DATA$1];
+    var savedBuild = existingPlayer && existingPlayer[SAVE_BUILDINGS$1] && existingPlayer[SAVE_BUILDINGS$1][uid];
     if (!savedBuild || savedBuild[SAVE_EXTRACT_TIME] == null) return;
     var catalog = BUILDINGS[uid];
-    if (!catalog || catalog.type !== BUILDING_TYPE_RESOURCE) return;
+    if (!catalog || catalog.type !== BUILDING_TYPE_RESOURCE$1) return;
     var nextTime = Math.min(Number(incomingBuild[SAVE_EXTRACT_TIME]), now);
     var prevTime = Number(savedBuild[SAVE_EXTRACT_TIME]);
     var delta = nextTime - prevTime;
@@ -505,8 +540,8 @@ function getWorkerProfessionLevel(existing, workerUid, profession) {
     return 0;
   }
   var uid = String(workerUid);
-  var existingPlayer = existing[SAVE_PLAYER_DATA];
-  var characters = existingPlayer && existingPlayer[SAVE_CHARACTERS];
+  var existingPlayer = existing[SAVE_PLAYER_DATA$1];
+  var characters = existingPlayer && existingPlayer[SAVE_CHARACTERS$1];
   var worker = characters && characters[uid];
   if (!worker) {
     return 0;
@@ -542,9 +577,6 @@ function mergeDeep(target, source) {
     }
   });
   return result;
-}
-function isPlainObject(v) {
-  return v !== null && _typeof(v) === "object" && !Array.isArray(v);
 }
 function cloneJson(v) {
   return JSON.parse(JSON.stringify(v));
@@ -600,6 +632,302 @@ function addPlayerResources(saveData, resourceType, resourceCount) {
   var current = saveData.PlayerData.resources[resourceType] || 0;
   saveData.PlayerData.resources[resourceType] = current + resourceCount;
 }
+function readCharacterHp(characterData) {
+  if (characterData.hp != null && !isNaN(Number(characterData.hp))) {
+    return Number(characterData.hp);
+  }
+  return getHeroHp(String(characterData.model || ""), Number(characterData.level) || 0);
+}
+function getHeroHp(modelUid, level) {
+  var catalog = CHARACTERS[modelUid];
+  if (!catalog) {
+    return 0;
+  }
+  var baseHp = Number(catalog.hp) || 0;
+  if (level < 2) {
+    return baseHp;
+  }
+  var rareMultiply = getHeroRareMultiply(String(catalog.rare || ""), level);
+  var classCoefficient = 0;
+  var characterClass = String(catalog["class"] || "");
+  if (characterClass === "Tank") {
+    classCoefficient = getConstant(GameConstant.HeroTankDefHpCoefficient, 0.75);
+  } else if (characterClass === "Support") {
+    classCoefficient = getConstant(GameConstant.HeroSupportHpDefCoefficient, 0.5);
+  }
+  return Math.trunc(baseHp + baseHp * (rareMultiply + classCoefficient));
+}
+function markEnemySquadDead(allData, squadUids) {
+  var enemySquadUid = findEnemySquad(squadUids);
+  if (!enemySquadUid) {
+    return;
+  }
+  if (!isPlainObject(allData[SAVE_WORLD_OBJECTS$1])) {
+    allData[SAVE_WORLD_OBJECTS$1] = {};
+  }
+  if (!isPlainObject(allData[SAVE_WORLD_OBJECTS$1][enemySquadUid])) {
+    allData[SAVE_WORLD_OBJECTS$1][enemySquadUid] = {};
+  }
+  allData[SAVE_WORLD_OBJECTS$1][enemySquadUid].dead = true;
+}
+function clearSquadPosition(allData, runner) {
+  var squadData = getSquad(allData, runner);
+  if (!squadData) {
+    return;
+  }
+  delete squadData.position;
+}
+function getSquad(allData, runner) {
+  var squadUid = String(runner || "");
+  if (!squadUid) {
+    return null;
+  }
+  var playerData = asObject(allData[SAVE_PLAYER_DATA$1]);
+  var squads = playerData && asObject(playerData[SAVE_SQUADS]);
+  if (!squads) {
+    return null;
+  }
+  return asObject(squads[squadUid]);
+}
+function indexOfPlayerSquad(uids) {
+  for (var i = 0; i < uids.length; i++) {
+    if (uids[i].indexOf(PLAYER_SQUAD_MARK) !== -1) {
+      return i;
+    }
+  }
+  return -1;
+}
+function findEnemySquad(uids) {
+  for (var i = 0; i < uids.length; i++) {
+    if (uids[i].indexOf(PLAYER_SQUAD_MARK) === -1) {
+      return uids[i];
+    }
+  }
+  return null;
+}
+function resourceTypeName(value) {
+  var name = String(value || "").toLowerCase();
+  for (var i = 0; i < RESOURCE_TYPES.length; i++) {
+    if (RESOURCE_TYPES[i] === name) {
+      return RESOURCE_TYPES[i];
+    }
+  }
+  return null;
+}
+
+var SAVE_COLLECTION = "save";
+var SAVE_KEY = "game_data";
+var SAVE_TASKS = "tasks";
+var SAVE_PLAYER_DATA = "PlayerData";
+var SAVE_WORLD_OBJECTS = "WorldObjects";
+var SAVE_BUILDINGS = "buildings";
+var SAVE_CHARACTERS = "characters";
+var SAVE_SPAWN_RESOURCES = "spawnResources";
+var BUILDING_TYPE_RESOURCE = "Resource";
+var TaskType = {
+  ResourceTask: "ResourceTask",
+  BuildTask: "BuildTask",
+  TrainTask: "TrainTask",
+  ManualAttackTask: "ManualAttackTask",
+  QueueTask: "QueueTask",
+  SquadWalkTask: "SquadWalkTask",
+  SquadReturnTask: "SquadReturnTask",
+  AutoAttackTask: "AutoAttackTask"
+};
+function afterReadGameData(_ctx, logger, nk, data, _request) {
+  var objects = data && data.objects;
+  if (!objects) {
+    return;
+  }
+  for (var i = 0; i < objects.length; i++) {
+    var obj = objects[i];
+    if (!obj || obj.collection !== SAVE_COLLECTION || obj.key !== SAVE_KEY || !obj.value) {
+      continue;
+    }
+    if (!checkDoneTasks(obj.value)) {
+      continue;
+    }
+    nk.storageWrite([{
+      collection: obj.collection,
+      key: obj.key,
+      userId: obj.userId,
+      value: obj.value,
+      version: obj.version,
+      permissionRead: obj.permissionRead,
+      permissionWrite: obj.permissionWrite
+    }]);
+    logger.info("checkDoneTasks: updated save/game_data for %s", obj.userId);
+  }
+}
+function checkDoneTasks(allData) {
+  var tasksObj = allData[SAVE_TASKS];
+  if (!isPlainObject(tasksObj)) {
+    return false;
+  }
+  var now = Math.floor(Date.now() / 1000);
+  var keysToDelete = [];
+  var keys = Object.keys(tasksObj);
+  for (var i = 0; i < keys.length; i++) {
+    var taskKey = keys[i];
+    var taskData = tasksObj[taskKey];
+    if (!isPlainObject(taskData)) {
+      continue;
+    }
+    var finishTime = Number(taskData.finishTime);
+    if (isNaN(finishTime) || finishTime > now) {
+      continue;
+    }
+    finishTask(allData, taskData);
+    keysToDelete.push(taskKey);
+  }
+  for (var d = 0; d < keysToDelete.length; d++) {
+    delete tasksObj[keysToDelete[d]];
+  }
+  return keysToDelete.length > 0;
+}
+function finishTask(allData, taskData) {
+  var taskType = String(taskData.type || "");
+  if (taskType === TaskType.AutoAttackTask || taskType === TaskType.ManualAttackTask) {
+    finishAttackTask(allData, taskData);
+  } else if (taskType === TaskType.BuildTask) {
+    finishBuildTask(allData, taskData);
+  } else if (taskType === TaskType.QueueTask) {
+    finishQueueTask(allData, taskData);
+  } else if (taskType === TaskType.ResourceTask) {
+    finishResourceTask(allData, taskData);
+  } else if (taskType === TaskType.SquadReturnTask) {
+    clearSquadPosition(allData, taskData.runner);
+  } else if (taskType === TaskType.SquadWalkTask) {
+    finishSquadWalkTask(allData, taskData);
+  } else if (taskType === TaskType.TrainTask) {
+    return;
+  }
+}
+function finishAttackTask(allData, taskData) {
+  var battleData = asObject(taskData.battleData);
+  if (!battleData) {
+    return;
+  }
+  var squadUids = asStringArray(battleData.squadControllersUIDs);
+  var playerSquadIndex = indexOfPlayerSquad(squadUids);
+  var playerData = asObject(allData[SAVE_PLAYER_DATA]);
+  var charactersData = playerData && asObject(playerData[SAVE_CHARACTERS]);
+  if (!charactersData) {
+    return;
+  }
+  var steps = Array.isArray(battleData.battleSteps) ? battleData.battleSteps : [];
+  var playerCharactersHp = {};
+  for (var i = 0; i < steps.length; i++) {
+    var step = steps[i];
+    if (!isPlainObject(step) || Number(step.squadTurnIndex) === playerSquadIndex) {
+      continue;
+    }
+    var actions = Array.isArray(step.actions) ? step.actions : [];
+    for (var x = 0; x < actions.length; x++) {
+      var battleAction = actions[x];
+      if (!isPlainObject(battleAction) || Number(battleAction.squadTargetIndex) !== playerSquadIndex) {
+        continue;
+      }
+      var targetCharacterUid = String(battleAction.characterTargetUid || "");
+      var character = asObject(charactersData[targetCharacterUid]);
+      if (!targetCharacterUid || !character) {
+        continue;
+      }
+      if (playerCharactersHp[targetCharacterUid] === undefined) {
+        playerCharactersHp[targetCharacterUid] = readCharacterHp(character);
+      }
+      playerCharactersHp[targetCharacterUid] += Number(battleAction.value) || 0;
+    }
+  }
+  var isPlayerWinner = false;
+  var hpKeys = Object.keys(playerCharactersHp);
+  for (var h = 0; h < hpKeys.length; h++) {
+    var uid = hpKeys[h];
+    var hp = playerCharactersHp[uid];
+    charactersData[uid].hp = hp < 0 ? 0 : hp;
+    if (hp > 0) {
+      isPlayerWinner = true;
+    }
+  }
+  if (isPlayerWinner) {
+    markEnemySquadDead(allData, squadUids);
+  } else if (playerSquadIndex >= 0) {
+    clearSquadPosition(allData, squadUids[playerSquadIndex]);
+  }
+}
+function finishBuildTask(allData, taskData) {
+  var buildingUid = taskData.buildingUid;
+  if (!buildingUid) {
+    return;
+  }
+  var playerData = asObject(allData[SAVE_PLAYER_DATA]);
+  if (!playerData) {
+    return;
+  }
+  if (!isPlainObject(playerData[SAVE_BUILDINGS])) {
+    playerData[SAVE_BUILDINGS] = {};
+  }
+  var uid = String(buildingUid);
+  if (!isPlainObject(playerData[SAVE_BUILDINGS][uid])) {
+    playerData[SAVE_BUILDINGS][uid] = {};
+  }
+  var buildingData = playerData[SAVE_BUILDINGS][uid];
+  var currentLevel = buildingData.level == null || isNaN(Number(buildingData.level)) ? 0 : Number(buildingData.level);
+  var taskLevel = Number(taskData.level);
+  if (!isNaN(taskLevel) && taskLevel > currentLevel) {
+    buildingData.level = taskLevel;
+  }
+  if (currentLevel === 0) {
+    var catalog = BUILDINGS[uid];
+    if (catalog && catalog.type === BUILDING_TYPE_RESOURCE) {
+      buildingData.extractTime = taskData.finishTime;
+    }
+  }
+}
+function finishQueueTask(allData, taskData) {
+  var queue = taskData.queue;
+  if (!Array.isArray(queue)) {
+    return;
+  }
+  for (var i = 0; i < queue.length; i++) {
+    if (isPlainObject(queue[i])) {
+      finishTask(allData, queue[i]);
+    }
+  }
+}
+function finishResourceTask(allData, taskData) {
+  var resourceUid = taskData.resourceUid;
+  if (!resourceUid) {
+    return;
+  }
+  var worldData = asObject(allData[SAVE_WORLD_OBJECTS]);
+  var spawnResources = worldData && asObject(worldData[SAVE_SPAWN_RESOURCES]);
+  if (!spawnResources) {
+    return;
+  }
+  var uid = String(resourceUid);
+  var spawn = asObject(spawnResources[uid]);
+  if (!spawn) {
+    return;
+  }
+  var resourceType = resourceTypeName(spawn.type);
+  var resourceCount = Number(spawn.resourceCount);
+  if (resourceType && !isNaN(resourceCount) && resourceCount > 0) {
+    addPlayerResources(allData, resourceType, resourceCount);
+  }
+  delete spawnResources[uid];
+}
+function finishSquadWalkTask(allData, taskData) {
+  var squadData = getSquad(allData, taskData.runner);
+  if (!squadData) {
+    return;
+  }
+  var path = asObject(taskData.path);
+  if (!path || !Array.isArray(path.toPos)) {
+    return;
+  }
+  squadData.position = path.toPos;
+}
 
 function InitModule(ctx, logger, nk, initializer) {
   loadCatalog(ctx, logger, nk);
@@ -610,6 +938,7 @@ function InitModule(ctx, logger, nk, initializer) {
   logger.info("InitModule: after-authenticate hooks registered");
   initializer.registerRpc("save_game_data", rpcSaveGameData);
   initializer.registerRpc("extract_resource", rpcExtractResource);
+  initializer.registerAfterReadStorageObjects(afterReadGameData);
 }
 function afterAuthenticateCreateDefaultData(ctx, logger, nk, data, _request) {
   if (!data.created) {
