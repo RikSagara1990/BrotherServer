@@ -428,21 +428,18 @@ function buildDefaultGameData() {
     }
   };
 }
-function createDefaultData(nk, logger, userId) {
-  var collection = "save";
-  var key = "game_data";
+function hasGameData(nk, userId) {
   var existing = nk.storageRead([{
-    collection: collection,
-    key: key,
+    collection: "save",
+    key: "game_data",
     userId: userId
   }]);
-  if (existing && existing.length > 0) {
-    logger.info("Default data already exists for %s, skip", userId);
-    return;
-  }
+  return existing != null && existing.length > 0;
+}
+function createDefaultData(nk, logger, userId) {
   nk.storageWrite([{
-    collection: collection,
-    key: key,
+    collection: "save",
+    key: "game_data",
     userId: userId,
     value: buildDefaultGameData(),
     permissionRead: 1,
@@ -940,13 +937,14 @@ function InitModule(ctx, logger, nk, initializer) {
   initializer.registerRpc("extract_resource", rpcExtractResource);
   initializer.registerAfterReadStorageObjects(afterReadGameData);
 }
-function afterAuthenticateCreateDefaultData(ctx, logger, nk, data, _request) {
-  if (!data.created) {
-    return;
-  }
+function afterAuthenticateCreateDefaultData(ctx, logger, nk, _data, _request) {
   var userId = ctx.userId;
   if (!userId) {
     logger.error("createDefaultData skipped: no userId");
+    return;
+  }
+  if (hasGameData(nk, userId)) {
+    logger.info("game_data already exists for %s, skip", userId);
     return;
   }
   try {

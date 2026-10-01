@@ -43,20 +43,18 @@ function buildDefaultGameData(): JsonObject {
     };
 }
 
-export function createDefaultData(nk: nkruntime.Nakama, logger: nkruntime.Logger, userId: string): void {
-    var collection = "save";
-    var key = "game_data";
+export function hasGameData(nk: nkruntime.Nakama, userId: string): boolean {
     var existing = nk.storageRead([
-        { collection: collection, key: key, userId: userId }
+        { collection: "save", key: "game_data", userId: userId }
     ]);
-    if (existing && existing.length > 0) {
-        logger.info("Default data already exists for %s, skip", userId);
-        return;
-    }
+    return existing != null && existing.length > 0;
+}
+
+export function createDefaultData(nk: nkruntime.Nakama, logger: nkruntime.Logger, userId: string): void {
     nk.storageWrite([
         {
-            collection: collection,
-            key: key,
+            collection: "save",
+            key: "game_data",
             userId: userId,
             value: buildDefaultGameData(),
             permissionRead: 1,

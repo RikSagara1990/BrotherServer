@@ -1,5 +1,5 @@
 import { loadCatalog } from "./data_parce";
-import { createDefaultData, rpcExtractResource, rpcSaveGameData } from "./save";
+import { createDefaultData, hasGameData, rpcExtractResource, rpcSaveGameData } from "./save";
 import { afterReadGameData } from "./tasks";
 
 function InitModule(
@@ -24,15 +24,16 @@ function afterAuthenticateCreateDefaultData(
     ctx: nkruntime.Context,
     logger: nkruntime.Logger,
     nk: nkruntime.Nakama,
-    data: nkruntime.Session,
+    _data: nkruntime.Session,
     _request: unknown
 ) {
-    if (!data.created) {
-        return;
-    }
     var userId = ctx.userId;
     if (!userId) {
         logger.error("createDefaultData skipped: no userId");
+        return;
+    }
+    if (hasGameData(nk, userId)) {
+        logger.info("game_data already exists for %s, skip", userId);
         return;
     }
     try {
